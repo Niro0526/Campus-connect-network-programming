@@ -9,16 +9,12 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * A blocking-socket client for the Campus Connect newline-delimited TCP chat protocol.
- *
- * <p>One reader thread is started per connection. Public send operations are serialized,
- * while incoming messages are delivered to the listener from that reader thread.</p>
- */
+/** TCP chat client for the newline-delimited JSON protocol shared with ClientHandler. */
 public final class TcpChatClient implements Closeable {
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
 
@@ -26,17 +22,15 @@ public final class TcpChatClient implements Closeable {
     private final int port;
     private final ChatClientListener listener;
     private final Object sendLock = new Object();
-    private final AtomicBoolean disconnectedNotified = new AtomicBoolean();
-
+    private final AtomicBoolean disconnectedNotified = new AtomicBoolean(true);
     private volatile Socket socket;
     private volatile BufferedWriter writer;
-    private volatile Thread readerThread;
     private volatile boolean connected;
     private String username;
     private String room;
 
     public TcpChatClient(String host, int port, ChatClientListener listener) {
-        this.host = requireHost(host);
+        this.host = requireText(host, "Host");
         if (port < 1 || port > 65_535) throw new IllegalArgumentException("Port must be between 1 and 65535");
         this.port = port;
         this.listener = Objects.requireNonNull(listener, "listener");
@@ -47,103 +41,112 @@ public final class TcpChatClient implements Closeable {
     }
 
     public void connect() throws IOException {
+        Socket newSocket = new Socket();
+        try {
+            newSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MILLIS);
+            newSocket.setTcpNoDelay(true);
+            attachSocket(newSocket);
+        } catch (IOException | RuntimeException error) {
+            closeQuietly(newSocket);
+            throw error;
+        }
+    }
+
+    /** Attaches an already-connected socket, including a verified SSLSocket. */
+    public void attachSocket(Socket newSocket) throws IOException {
+        Objects.requireNonNull(newSocket, "socket");
+        if (!newSocket.isConnected() || newSocket.isClosed()) throw new IOException("Socket must be connected and open");
         synchronized (sendLock) {
             if (connected) throw new IllegalStateException("Client is already connected");
-
-            Socket newSocket = new Socket();
-            try {
-                newSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MILLIS);
-                newSocket.setTcpNoDelay(true);
-                BufferedWriter newWriter = new BufferedWriter(new OutputStreamWriter(
-                        newSocket.getOutputStream(), StandardCharsets.UTF_8));
-                socket = newSocket;
-                writer = newWriter;
-                connected = true;
-                disconnectedNotified.set(false);
-                Thread thread = new Thread(() -> readMessages(newSocket),
-                        "campus-connect-chat-reader-" + host + ":" + port);
-                thread.setDaemon(true);
-                readerThread = thread;
-                thread.start();
-            } catch (IOException | RuntimeException exception) {
-                closeQuietly(newSocket);
-                throw exception;
-            }
+            newSocket.setTcpNoDelay(true);
+            socket = newSocket;
+            writer = new BufferedWriter(new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8));
+            connected = true;
+            disconnectedNotified.set(false);
+            Thread reader = new Thread(() -> readMessages(newSocket), "campus-connect-chat-reader");
+            reader.setDaemon(true);
+            reader.start();
         }
         listener.onConnected();
     }
 
-    public boolean isConnected() {
-        return connected;
-    }
+    public boolean isConnected() { return connected; }
 
-    public void joinRoom(String username, String room) throws IOException {
+    /** Identifies this client and optionally changes from the server's default lobby. */
+    public void identify(String studentId, String username, String room) throws IOException {
+        String validId = requireText(studentId, "Student ID");
         String validUsername = requireText(username, "Username");
-        String validRoom = requireText(room, "Room");
+        String validRoom = room == null || room.isBlank() ? "lobby" : room.trim();
         synchronized (sendLock) {
             requireConnected();
-            sendObject(Map.of("type", "JOIN", "room", validRoom, "username", validUsername));
+            Map<String, String> identity = fields("type", "IDENTIFY", "studentId", validId,
+                    "username", validUsername);
+            sendObject(identity);
             this.username = validUsername;
-            this.room = validRoom;
+            this.room = "lobby";
+            if (!"lobby".equalsIgnoreCase(validRoom)) {
+                sendObject(fields("type", "JOIN_ROOM", "room", validRoom));
+                this.room = validRoom.toLowerCase();
+            }
         }
+    }
+
+    /** Compatibility helper for simple demos that use the username as student ID. */
+    public void joinRoom(String username, String room) throws IOException {
+        identify(username.replaceAll("[^a-zA-Z0-9_-]", "-"), username, room);
     }
 
     public void sendMessage(String text) throws IOException {
         String validText = Objects.requireNonNull(text, "Message text");
         synchronized (sendLock) {
             requireConnected();
-            if (username == null || room == null) {
-                throw new IllegalStateException("Join a room before sending messages");
-            }
-            sendObject(Map.of("type", "CHAT", "room", room, "username", username, "text", validText));
+            if (username == null) throw new IllegalStateException("Identify before sending messages");
+            sendObject(fields("type", "CHAT", "message", validText));
         }
     }
 
+    public void listUsers() throws IOException {
+        synchronized (sendLock) {
+            requireConnected();
+            sendObject(fields("type", "LIST_USERS"));
+        }
+    }
+
+    /** Gracefully leaves the server-managed room by closing this client session. */
     public void leaveRoom() throws IOException {
         synchronized (sendLock) {
-            if (!connected || username == null || room == null) return;
-            sendObject(Map.of("type", "LEAVE", "room", room, "username", username));
-            username = null;
-            room = null;
+            if (!connected) return;
+            if (username != null) sendObject(fields("type", "LEAVE"));
         }
+        disconnect();
     }
 
     public void disconnect() {
-        Socket socketToClose;
+        Socket toClose;
         synchronized (sendLock) {
             if (!connected && socket == null) return;
-            if (connected && username != null && room != null) {
-                try {
-                    sendObject(Map.of("type", "LEAVE", "room", room, "username", username));
-                } catch (IOException ignored) {
-                    // Closing the socket still guarantees disconnect cleanup on the server.
-                }
+            if (connected && username != null) {
+                try { sendObject(fields("type", "LEAVE")); } catch (IOException ignored) { }
             }
             connected = false;
             username = null;
             room = null;
-            socketToClose = socket;
+            toClose = socket;
             socket = null;
             writer = null;
         }
-        closeQuietly(socketToClose);
+        closeQuietly(toClose);
         notifyDisconnected();
     }
 
-    @Override
-    public void close() {
-        disconnect();
-    }
+    @Override public void close() { disconnect(); }
 
     private void readMessages(Socket source) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                source.getInputStream(), StandardCharsets.UTF_8))) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(source.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
-            while ((line = reader.readLine()) != null) {
-                dispatch(line);
-            }
-        } catch (IOException exception) {
-            if (connected) listener.onError("CONNECTION", exception.getMessage());
+            while ((line = reader.readLine()) != null) dispatch(line);
+        } catch (IOException error) {
+            if (connected) listener.onError("CONNECTION", error.getMessage() == null ? "Connection closed" : error.getMessage());
         } finally {
             synchronized (sendLock) {
                 if (socket == source) {
@@ -161,16 +164,18 @@ public final class TcpChatClient implements Closeable {
 
     private void dispatch(String line) {
         try {
-            Map<String, String> fields = JsonLine.parse(line);
-            String type = required(fields, "type");
+            Map<String, String> message = JsonLine.parse(line);
+            String type = message.getOrDefault("type", "UNKNOWN");
+            String text = message.getOrDefault("message", "");
             switch (type) {
-                case "CHAT" -> listener.onMessage(new ChatMessage(
-                        required(fields, "room"), required(fields, "username"), required(fields, "text")));
-                case "ERROR" -> listener.onError(required(fields, "code"), required(fields, "message"));
-                default -> listener.onError("PROTOCOL", "Unsupported message type: " + type);
+                case "CHAT", "PRIVATE_MESSAGE" -> listener.onMessage(new ChatMessage(
+                        message.getOrDefault("room", "private"),
+                        message.getOrDefault("username", message.getOrDefault("studentId", "unknown")), text));
+                case "ERROR" -> listener.onError(message.getOrDefault("code", "SERVER"), text);
+                default -> listener.onStatus(type, text.isBlank() ? line : text);
             }
-        } catch (IllegalArgumentException exception) {
-            listener.onError("PROTOCOL", exception.getMessage());
+        } catch (IllegalArgumentException error) {
+            listener.onError("PROTOCOL", error.getMessage());
         }
     }
 
@@ -184,19 +189,15 @@ public final class TcpChatClient implements Closeable {
         if (!connected || writer == null) throw new IllegalStateException("Client is not connected");
     }
 
-    private static String required(Map<String, String> fields, String name) {
-        String value = fields.get(name);
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("Missing field: " + name);
-        return value;
-    }
-
-    private static String requireHost(String value) {
-        return requireText(value, "Host");
+    private static Map<String, String> fields(String... pairs) {
+        Map<String, String> result = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) result.put(pairs[i], pairs[i + 1]);
+        return result;
     }
 
     private static String requireText(String value, String label) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(label + " is required");
-        return value;
+        return value.trim();
     }
 
     private void notifyDisconnected() {
@@ -204,11 +205,6 @@ public final class TcpChatClient implements Closeable {
     }
 
     private static void closeQuietly(Socket socket) {
-        if (socket == null) return;
-        try {
-            socket.close();
-        } catch (IOException ignored) {
-            // The original connection error is more useful to the caller.
-        }
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
     }
 }
