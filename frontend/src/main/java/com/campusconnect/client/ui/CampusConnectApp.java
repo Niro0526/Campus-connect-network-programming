@@ -12,12 +12,19 @@ import com.campusconnect.security.tls.TlsServerSocketFactory;
 import com.campusconnect.server.tcp.TcpChatServer;
 
 import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.File;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.concurrent.ExecutionException;
 
 /** One small demonstration UI for the semester's five networking contributions. */
@@ -31,7 +38,6 @@ public final class CampusConnectApp {
     private final JTextField studentId = new JTextField("student01", 10);
     private final JTextField username = new JTextField("Student One", 10);
     private final JTextField room = new JTextField("lobby", 10);
-    private final JCheckBox tlsEnabled = new JCheckBox("Connect using TLS");
     private final JTextField truststore = new JTextField("certs/server.truststore.p12", 22);
     private final JTextArea chatLog = new JTextArea();
     private final JTextField chatInput = new JTextField();
@@ -43,13 +49,32 @@ public final class CampusConnectApp {
     private final JTextField presencePort = new JTextField("5051", 6);
     private final JTextField presenceName = new JTextField("student01", 12);
     private final JTextArea presenceLog = new JTextArea();
-    private Timer presenceTimer;
 
     private final JTextField transferHost = new JTextField("127.0.0.1", 12);
     private final JTextField transferPort = new JTextField("5050", 6);
     private final JLabel selectedFileLabel = new JLabel("No file selected");
-    private final JLabel transferStatus = new JLabel("Start a receiver here or on another computer.");
+    private final JLabel transferStatus = new JLabel("Ready to transfer files.");
+    private final Path receivedDirectory = Path.of("received-files");
+    private final DefaultTableModel receivedFilesModel = new DefaultTableModel(
+            new Object[]{"File name", "Size", "Received"}, 0) {
+        @Override public boolean isCellEditable(int row, int column) { return false; }
+    };
+    private final JTable receivedFilesTable = new JTable(receivedFilesModel);
+    private final JButton startReceiverButton = new JButton("Start receiver");
+    private Timer receivedFilesRefreshTimer;
+    private boolean receiverStartRequested;
     private File selectedFile;
+
+    private final JTextField plainServerPort = new JTextField("5000", 7);
+    private final JTextField tlsServerPort = new JTextField("5000", 7);
+    private final JLabel serverStatus = new JLabel("TCP server is not running.");
+    private final JLabel tlsStatus = new JLabel("TLS server is not running.");
+    private final JPanel contentCards = new JPanel(new CardLayout());
+    private final JLabel pageTitle = new JLabel("TCP Chat Client");
+    private final JLabel pageDescription = new JLabel("Connect to the Campus Connect chat server and exchange messages.");
+    private final JPanel[] navigationItems = new JPanel[5];
+    private final JLabel[] navigationTitles = new JLabel[5];
+    private final JLabel[] navigationDescriptions = new JLabel[5];
 
     private CampusConnectApp() { build(); }
 
@@ -62,24 +87,116 @@ public final class CampusConnectApp {
 
     private void build() {
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setMinimumSize(new Dimension(860, 600));
+        frame.setMinimumSize(new Dimension(1080, 700));
         frame.setLocationByPlatform(true);
-        JLabel heading = new JLabel("Campus Connect", SwingConstants.LEFT);
-        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 22f));
-        JLabel subtitle = new JLabel("TCP chat · concurrent server · UDP presence · NIO transfer · TLS security");
-        subtitle.setForeground(Color.GRAY);
-        JPanel header = new JPanel(new GridLayout(2, 1, 0, 4));
-        header.setBorder(BorderFactory.createEmptyBorder(16, 18, 12, 18));
-        header.add(heading);
-        header.add(subtitle);
 
-        JTabbedPane tabs = new JTabbedPane();
-        tabs.addTab("TCP Chat + TLS", buildChatTab());
-        tabs.addTab("UDP Presence", buildPresenceTab());
-        tabs.addTab("NIO File Transfer", buildTransferTab());
-        frame.add(header, BorderLayout.NORTH);
-        frame.add(tabs, BorderLayout.CENTER);
+        JPanel root = new JPanel(new BorderLayout());
+        root.add(buildSidebar(), BorderLayout.WEST);
+        JPanel workspace = new JPanel(new BorderLayout(0, 16));
+        workspace.setBorder(new EmptyBorder(28, 32, 28, 32));
+        pageTitle.setFont(pageTitle.getFont().deriveFont(Font.BOLD, 25f));
+        pageDescription.setForeground(new Color(100, 112, 130));
+        JPanel pageHeader = new JPanel(new GridLayout(2, 1, 0, 6));
+        pageHeader.setOpaque(false);
+        pageHeader.add(pageTitle);
+        pageHeader.add(pageDescription);
+        workspace.add(pageHeader, BorderLayout.NORTH);
+
+        contentCards.add(buildChatTab(), "task1");
+        contentCards.add(buildServerTab(), "task2");
+        contentCards.add(buildPresenceTab(), "task3");
+        contentCards.add(buildTransferTab(), "task4");
+        contentCards.add(buildTlsTab(), "task5");
+        workspace.add(contentCards, BorderLayout.CENTER);
+        root.add(workspace, BorderLayout.CENTER);
+        frame.setContentPane(root);
+        selectTask(0);
         frame.setLocationRelativeTo(null);
+    }
+
+    private JPanel buildSidebar() {
+        JPanel sidebar = new JPanel();
+        sidebar.setBackground(new Color(22, 33, 54));
+        sidebar.setPreferredSize(new Dimension(255, 0));
+        sidebar.setLayout(new BoxLayout(sidebar, BoxLayout.Y_AXIS));
+        sidebar.setBorder(new EmptyBorder(28, 18, 22, 18));
+
+        JLabel brand = new JLabel("Campus Connect");
+        brand.setForeground(Color.WHITE);
+        brand.setFont(brand.getFont().deriveFont(Font.BOLD, 21f));
+        JLabel subtitle = new JLabel("NETWORK PROGRAMMING");
+        subtitle.setForeground(new Color(151, 168, 195));
+        subtitle.setFont(subtitle.getFont().deriveFont(Font.BOLD, 10f));
+        sidebar.add(brand);
+        sidebar.add(Box.createVerticalStrut(5));
+        sidebar.add(subtitle);
+        sidebar.add(Box.createVerticalStrut(30));
+
+        String[] titles = {"TCP Chat Client", "Multithreaded Server", "UDP Presence", "NIO File Transfer", "TLS Security"};
+        String[] descriptions = {"Reliable messaging", "Concurrent connections", "Online peer discovery", "Send and receive files", "Encrypted TCP chat"};
+        for (int i = 0; i < titles.length; i++) {
+            final int task = i;
+            JPanel item = new JPanel(new BorderLayout(11, 0));
+            item.setPreferredSize(new Dimension(220, 58));
+            item.setMaximumSize(new Dimension(220, 58));
+            item.setBorder(new EmptyBorder(8, 10, 8, 8));
+            item.setBackground(new Color(22, 33, 54));
+            item.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            JLabel number = new JLabel(String.format("%02d", i + 1), SwingConstants.CENTER);
+            number.setForeground(new Color(143, 175, 225));
+            number.setFont(number.getFont().deriveFont(Font.BOLD, 12f));
+            item.add(number, BorderLayout.WEST);
+            JPanel text = new JPanel(new GridLayout(2, 1, 0, 3));
+            text.setOpaque(false);
+            JLabel title = new JLabel(titles[i]);
+            title.setForeground(new Color(225, 232, 243));
+            title.setFont(title.getFont().deriveFont(Font.BOLD, 12f));
+            JLabel description = new JLabel(descriptions[i]);
+            description.setForeground(new Color(159, 174, 196));
+            description.setFont(description.getFont().deriveFont(10f));
+            text.add(title);
+            text.add(description);
+            item.add(text, BorderLayout.CENTER);
+            MouseAdapter navigate = new MouseAdapter() {
+                @Override public void mouseClicked(MouseEvent event) { selectTask(task); }
+            };
+            item.addMouseListener(navigate);
+            number.addMouseListener(navigate);
+            title.addMouseListener(navigate);
+            description.addMouseListener(navigate);
+            navigationItems[i] = item;
+            navigationTitles[i] = title;
+            navigationDescriptions[i] = description;
+            sidebar.add(item);
+            sidebar.add(Box.createVerticalStrut(6));
+        }
+        sidebar.add(Box.createVerticalGlue());
+        JLabel footer = new JLabel("JAVA NETWORKING DEMO · 2026");
+        footer.setForeground(new Color(151, 168, 195));
+        footer.setFont(footer.getFont().deriveFont(9f));
+        sidebar.add(footer);
+        return sidebar;
+    }
+
+    private void selectTask(int task) {
+        String[] cards = {"task1", "task2", "task3", "task4", "task5"};
+        String[] titles = {"TCP Chat Client", "Multithreaded TCP Server", "UDP Online Presence", "NIO File Transfer", "TLS Secure Chat"};
+        String[] descriptions = {
+                "Connect to a chat server and exchange reliable TCP messages.",
+                "Start the concurrent server that accepts multiple TCP clients.",
+                "Announce online status and discover peers with UDP datagrams.",
+                "Send files with Java NIO and review files received on this device.",
+                "Run the chat protocol over TLS with server certificate verification."
+        };
+        pageTitle.setText(titles[task]);
+        pageDescription.setText(descriptions[task]);
+        ((CardLayout) contentCards.getLayout()).show(contentCards, cards[task]);
+        for (int i = 0; i < navigationItems.length; i++) {
+            boolean selected = i == task;
+            navigationItems[i].setBackground(selected ? new Color(50, 91, 157) : new Color(22, 33, 54));
+            navigationTitles[i].setForeground(selected ? Color.WHITE : new Color(225, 232, 243));
+            navigationDescriptions[i].setForeground(selected ? new Color(224, 234, 248) : new Color(159, 174, 196));
+        }
     }
 
     private JPanel buildChatTab() {
@@ -92,13 +209,9 @@ public final class CampusConnectApp {
         addField(fields, c, 0, 1, "Student ID", studentId);
         addField(fields, c, 2, 1, "Display name", username);
         addField(fields, c, 0, 2, "Room", room);
-        c.gridx = 2; c.gridy = 2; c.gridwidth = 2; fields.add(tlsEnabled, c);
-        addField(fields, c, 0, 3, "TLS truststore", truststore);
-        JButton startServer = new JButton("Start local TCP/TLS server");
-        startServer.addActionListener(event -> startChatServer());
-        c.gridx = 2; c.gridy = 3; c.gridwidth = 2; fields.add(startServer, c);
-        c.gridx = 0; c.gridy = 4; c.gridwidth = 4;
-        fields.add(new JLabel("For another PC, use this PC's LAN IP and allow the selected TCP port through the firewall."), c);
+        JLabel hint = new JLabel("Use the Multithreaded Server page to start the server. For another PC, enter its LAN IP.");
+        hint.setForeground(new Color(100, 112, 130));
+        c.gridx = 0; c.gridy = 3; c.gridwidth = 4; fields.add(hint, c);
         panel.add(fields, BorderLayout.NORTH);
 
         chatLog.setEditable(false);
@@ -116,12 +229,54 @@ public final class CampusConnectApp {
         actions.add(connection, BorderLayout.NORTH);
         actions.add(sendLine, BorderLayout.SOUTH);
         panel.add(actions, BorderLayout.SOUTH);
-        connectButton.addActionListener(event -> connectChat());
+        connectButton.addActionListener(event -> connectChat(false));
         sendButton.addActionListener(event -> sendChat());
         chatInput.addActionListener(event -> sendChat());
         disconnect.addActionListener(event -> { if (chatClient != null) chatClient.disconnect(); });
         sendButton.setEnabled(false);
-        truststore.setToolTipText("Use certs/server.truststore.p12 for the included development certificate.");
+        return panel;
+    }
+
+    private JPanel buildServerTab() {
+        JPanel panel = pagePanel();
+        JPanel card = titledCard("TCP server", "This server uses a worker pool so multiple chat clients can connect at the same time.");
+        JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
+        controls.add(new JLabel("TCP port"));
+        controls.add(plainServerPort);
+        JButton start = new JButton("Start TCP server");
+        start.addActionListener(event -> startChatServer(false));
+        controls.add(start);
+        card.add(controls, BorderLayout.CENTER);
+        JLabel note = new JLabel("Keep one server running on this port. Connect clients from this app or another computer on the LAN.");
+        note.setForeground(new Color(100, 112, 130));
+        card.add(note, BorderLayout.SOUTH);
+        JPanel status = statusCard("SERVER STATUS", serverStatus);
+        panel.add(card, BorderLayout.NORTH);
+        panel.add(status, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private JPanel buildTlsTab() {
+        JPanel panel = pagePanel();
+        JPanel secure = titledCard("Verified TLS connection", "TLS encrypts the existing chat protocol and checks the server certificate before connecting.");
+        JPanel fields = new JPanel(new GridBagLayout());
+        GridBagConstraints c = constraints();
+        addField(fields, c, 0, 0, "Truststore", truststore);
+        addField(fields, c, 0, 1, "Server port", tlsServerPort);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        JButton secureConnect = new JButton("Connect securely");
+        secureConnect.addActionListener(event -> connectChat(true));
+        JButton secureServer = new JButton("Start TLS chat server");
+        secureServer.addActionListener(event -> startChatServer(true));
+        buttons.add(secureConnect);
+        buttons.add(secureServer);
+        c.gridx = 0; c.gridy = 2; c.gridwidth = 4; fields.add(buttons, c);
+        secure.add(fields, BorderLayout.CENTER);
+        JLabel note = new JLabel("Set the same host, ID, username, and room on TCP Chat Client first. Demo certificate is for 127.0.0.1.");
+        note.setForeground(new Color(100, 112, 130));
+        secure.add(note, BorderLayout.SOUTH);
+        panel.add(secure, BorderLayout.NORTH);
+        panel.add(statusCard("SECURITY STATUS", tlsStatus), BorderLayout.CENTER);
         return panel;
     }
 
@@ -149,34 +304,67 @@ public final class CampusConnectApp {
     }
 
     private JPanel buildTransferTab() {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBorder(BorderFactory.createEmptyBorder(16, 18, 16, 18));
-        JPanel form = new JPanel(new GridBagLayout());
+        JPanel panel = pagePanel();
+        JPanel actions = new JPanel(new GridLayout(1, 2, 14, 0));
+        JPanel receiveCard = titledCard("Receive files", "Run one receiver per port on this computer.");
+        JPanel receiveControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
+        receiveControls.add(new JLabel("TCP port"));
+        receiveControls.add(transferPort);
+        startReceiverButton.addActionListener(event -> startFileReceiver());
+        receiveControls.add(startReceiverButton);
+        JButton openFolder = new JButton("Open received folder");
+        openFolder.addActionListener(event -> openReceivedFolder());
+        receiveControls.add(openFolder);
+        receiveCard.add(receiveControls, BorderLayout.CENTER);
+        actions.add(receiveCard);
+
+        JPanel sendCard = titledCard("Send a file", "Choose a file and send it to the receiver over TCP using Java NIO.");
+        JPanel sendControls = new JPanel(new GridBagLayout());
         GridBagConstraints c = constraints();
-        addField(form, c, 0, 0, "Receiver host", transferHost);
-        addField(form, c, 2, 0, "TCP port", transferPort);
-        JButton receiver = new JButton("Start receiver on this PC");
-        receiver.addActionListener(event -> startFileReceiver());
-        c.gridx = 0; c.gridy = 1; c.gridwidth = 2; form.add(receiver, c);
+        addField(sendControls, c, 0, 0, "Receiver host", transferHost);
         JButton choose = new JButton("Choose file…");
         choose.addActionListener(event -> chooseFile());
-        c.gridx = 0; c.gridy = 2; c.gridwidth = 1; form.add(choose, c);
-        c.gridx = 1; c.gridy = 2; c.gridwidth = 3; form.add(selectedFileLabel, c);
+        c.gridx = 0; c.gridy = 1; c.gridwidth = 1; sendControls.add(choose, c);
+        c.gridx = 1; c.gridy = 1; c.gridwidth = 3; sendControls.add(selectedFileLabel, c);
         JButton transfer = new JButton("Send using Java NIO");
         transfer.addActionListener(event -> sendFile());
-        c.gridx = 0; c.gridy = 3; c.gridwidth = 2; form.add(transfer, c);
-        c.gridx = 0; c.gridy = 4; c.gridwidth = 4;
-        form.add(new JLabel("The receiver saves incoming files in received-files/ and rejects unsafe names."), c);
-        panel.add(form, BorderLayout.NORTH);
-        transferStatus.setBorder(BorderFactory.createEmptyBorder(10, 0, 0, 0));
-        panel.add(transferStatus, BorderLayout.CENTER);
+        c.gridx = 0; c.gridy = 2; c.gridwidth = 2; sendControls.add(transfer, c);
+        sendCard.add(sendControls, BorderLayout.CENTER);
+        actions.add(sendCard);
+
+        JPanel receivedCard = titledCard("Received on this computer", "New files appear here after a successful transfer. Double-click a file to open it.");
+        receivedFilesTable.setFillsViewportHeight(true);
+        receivedFilesTable.setRowHeight(28);
+        receivedFilesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        receivedFilesTable.getTableHeader().setReorderingAllowed(false);
+        receivedFilesTable.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) {
+                if (event.getClickCount() == 2) openSelectedReceivedFile();
+            }
+        });
+        receivedCard.add(new JScrollPane(receivedFilesTable), BorderLayout.CENTER);
+        JButton refreshFiles = new JButton("Refresh");
+        refreshFiles.addActionListener(event -> refreshReceivedFiles());
+        JPanel listActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        listActions.add(refreshFiles);
+        receivedCard.add(listActions, BorderLayout.SOUTH);
+
+        JPanel center = new JPanel(new BorderLayout(0, 14));
+        center.add(actions, BorderLayout.NORTH);
+        center.add(receivedCard, BorderLayout.CENTER);
+        panel.add(center, BorderLayout.CENTER);
+        transferStatus.setBorder(new EmptyBorder(12, 2, 0, 2));
+        panel.add(transferStatus, BorderLayout.SOUTH);
+        receivedFilesRefreshTimer = new Timer(1500, event -> refreshReceivedFiles());
+        receivedFilesRefreshTimer.start();
+        refreshReceivedFiles();
         return panel;
     }
 
-    private void connectChat() {
+    private void connectChat(boolean secure) {
         final String host = chatHost.getText().trim();
         final int port;
-        try { port = validPort(chatPort.getText()); }
+        try { port = validPort(secure ? tlsServerPort.getText() : chatPort.getText()); }
         catch (IllegalArgumentException error) { showError(error.getMessage()); return; }
         final TcpChatClient client = new TcpChatClient(host, port, new ChatClientListener() {
             @Override public void onConnected() { appendChat("[network] Connected. Identifying…"); }
@@ -189,7 +377,7 @@ public final class CampusConnectApp {
         setChatBusy(true);
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws Exception {
-                if (tlsEnabled.isSelected()) {
+                if (secure) {
                     Path trustPath = Path.of(truststore.getText().trim());
                     client.attachSocket(TlsClientSocketFactory.connect(host, port, trustPath, "changeit"));
                 } else client.connect();
@@ -197,7 +385,12 @@ public final class CampusConnectApp {
                 return null;
             }
             @Override protected void done() {
-                try { get(); chatStatus.setText(tlsEnabled.isSelected() ? "TLS verified" : "TCP connected"); sendButton.setEnabled(true); }
+                try {
+                    get();
+                    chatStatus.setText(secure ? "TLS verified" : "TCP connected");
+                    if (secure) tlsStatus.setText("TLS verified · encrypted chat connected to " + host + ":" + port);
+                    sendButton.setEnabled(true);
+                }
                 catch (InterruptedException error) { Thread.currentThread().interrupt(); appendChat("[error] Connection interrupted"); client.disconnect(); }
                 catch (ExecutionException error) { Throwable cause = error.getCause(); appendChat("[connect failed] " + cause.getMessage()); client.disconnect(); }
                 finally { connectButton.setEnabled(!client.isConnected()); }
@@ -212,26 +405,31 @@ public final class CampusConnectApp {
         catch (IOException | IllegalStateException error) { appendChat("[send failed] " + error.getMessage()); }
     }
 
-    private void startChatServer() {
+    private void startChatServer(boolean secure) {
         final int port;
-        try { port = validPort(chatPort.getText()); }
+        try { port = validPort(secure ? tlsServerPort.getText() : plainServerPort.getText()); }
         catch (IllegalArgumentException error) { showError(error.getMessage()); return; }
         try {
             ServerSocket server;
-            if (tlsEnabled.isSelected()) {
+            JLabel status = secure ? tlsStatus : serverStatus;
+            if (secure) {
                 server = TlsServerSocketFactory.createServerSocket(port, Path.of("certs/server.keystore.p12"), "changeit");
-                appendChat("[server] TLS chat listening on port " + port);
+                status.setText("TLS chat server listening on port " + port + ". Use TLS Security → Connect securely.");
             } else {
                 server = new ServerSocket(port);
-                appendChat("[server] TCP chat listening on port " + port);
+                status.setText("TCP chat server listening on port " + port + ". Clients can connect now.");
             }
             Thread thread = new Thread(() -> {
                 try { TcpChatServer.serve(server); }
-                catch (IOException error) { SwingUtilities.invokeLater(() -> appendChat("[server error] " + error.getMessage())); }
+                catch (IOException error) { SwingUtilities.invokeLater(() -> status.setText("Server stopped: " + error.getMessage())); }
             }, "campus-connect-chat-server");
             thread.setDaemon(true);
             thread.start();
-        } catch (IOException error) { showError("Cannot start server: " + error.getMessage()); }
+        } catch (IOException error) {
+            JLabel status = secure ? tlsStatus : serverStatus;
+            status.setText("Could not start on port " + port + ": " + error.getMessage());
+            showError("Cannot start server. Port " + port + " may already be in use. " + error.getMessage());
+        }
     }
 
     private void startPresenceServer() {
@@ -268,24 +466,40 @@ public final class CampusConnectApp {
     }
 
     private void startFileReceiver() {
+        if (receiverStartRequested) {
+            transferStatus.setText("Receiver start was already requested in this window; only one receiver can use a port.");
+            return;
+        }
         final int port;
         try { port = validPort(transferPort.getText()); }
         catch (IllegalArgumentException error) { showError(error.getMessage()); return; }
-        transferStatus.setText("Starting NIO receiver on port " + port + "…");
+        receiverStartRequested = true;
+        startReceiverButton.setEnabled(false);
+        startReceiverButton.setText("Starting…");
+        transferStatus.setText("Starting receiver on port " + port + "…");
         Thread receiver = new Thread(() -> {
-            try { NioFileTransferServer.serve("0.0.0.0", port, Path.of("received-files")); }
-            catch (IOException error) { SwingUtilities.invokeLater(() -> transferStatus.setText("Receiver stopped: " + error.getMessage())); }
+            try {
+                NioFileTransferServer.serve("0.0.0.0", port, receivedDirectory);
+            } catch (IOException error) {
+                SwingUtilities.invokeLater(() -> {
+                    receiverStartRequested = false;
+                    startReceiverButton.setEnabled(true);
+                    startReceiverButton.setText("Start receiver");
+                    transferStatus.setText("Receiver could not start: " + error.getMessage()
+                            + ". If another app window is receiving on this port, use that receiver instead.");
+                });
+            }
         }, "campus-connect-nio-file-receiver");
         receiver.setDaemon(true);
         receiver.start();
-        transferStatus.setText("NIO receiver started. Incoming files save in received-files/.");
     }
 
     private void chooseFile() {
         JFileChooser chooser = new JFileChooser();
         if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
             selectedFile = chooser.getSelectedFile();
-            selectedFileLabel.setText(selectedFile.getAbsolutePath());
+            selectedFileLabel.setText(selectedFile.getName());
+            selectedFileLabel.setToolTipText(selectedFile.getAbsolutePath());
         }
     }
 
@@ -299,14 +513,104 @@ public final class CampusConnectApp {
         new SwingWorker<String, Void>() {
             @Override protected String doInBackground() throws Exception {
                 var result = NioFileTransferClient.send(file.toPath(), transferHost.getText().trim(), port);
-                return "Sent " + result.fileName() + " (" + result.fileSize() + " bytes) · ID " + result.transferId();
+                return "Sent " + result.fileName() + " (" + result.fileSize() + " bytes) · Transfer ID " + result.transferId();
             }
             @Override protected void done() {
-                try { transferStatus.setText(get()); }
+                try { transferStatus.setText(get()); refreshReceivedFiles(); }
                 catch (InterruptedException error) { Thread.currentThread().interrupt(); transferStatus.setText("Transfer interrupted."); }
                 catch (ExecutionException error) { transferStatus.setText("Transfer failed: " + error.getCause().getMessage()); }
             }
         }.execute();
+    }
+
+    private void refreshReceivedFiles() {
+        SwingUtilities.invokeLater(() -> {
+            receivedFilesModel.setRowCount(0);
+            if (!Files.isDirectory(receivedDirectory)) return;
+            try (var files = Files.list(receivedDirectory)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> !path.getFileName().toString().endsWith(".part"))
+                        .sorted((left, right) -> {
+                            try { return Files.getLastModifiedTime(right).compareTo(Files.getLastModifiedTime(left)); }
+                            catch (IOException ignored) { return left.getFileName().toString().compareToIgnoreCase(right.getFileName().toString()); }
+                        })
+                        .forEach(path -> {
+                            try {
+                                long bytes = Files.size(path);
+                                FileTime modified = Files.getLastModifiedTime(path);
+                                receivedFilesModel.addRow(new Object[]{path.getFileName().toString(), readableSize(bytes),
+                                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(modified.toMillis()))});
+                            } catch (IOException ignored) {
+                                // A file may be in the middle of being written or removed by the user.
+                            }
+                        });
+            } catch (IOException error) {
+                transferStatus.setText("Could not refresh received files: " + error.getMessage());
+            }
+        });
+    }
+
+    private void openReceivedFolder() {
+        try {
+            Files.createDirectories(receivedDirectory);
+            if (!Desktop.isDesktopSupported()) throw new IOException("Desktop folder opening is unavailable on this system.");
+            Desktop.getDesktop().open(receivedDirectory.toAbsolutePath().normalize().toFile());
+        } catch (IOException error) {
+            transferStatus.setText("Could not open received folder: " + error.getMessage());
+        }
+    }
+
+    private void openSelectedReceivedFile() {
+        int row = receivedFilesTable.getSelectedRow();
+        if (row < 0) return;
+        String name = String.valueOf(receivedFilesModel.getValueAt(receivedFilesTable.convertRowIndexToModel(row), 0));
+        Path file = receivedDirectory.resolve(name).normalize();
+        try {
+            if (!file.getParent().equals(receivedDirectory.toAbsolutePath().normalize())
+                    && !file.getParent().equals(receivedDirectory.normalize())) {
+                throw new IOException("Invalid file path.");
+            }
+            if (Files.isRegularFile(file) && Desktop.isDesktopSupported()) Desktop.getDesktop().open(file.toFile());
+        } catch (IOException error) {
+            transferStatus.setText("Could not open file: " + error.getMessage());
+        }
+    }
+
+    private static String readableSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0);
+        return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static JPanel pagePanel() {
+        JPanel panel = new JPanel(new BorderLayout(0, 14));
+        panel.setOpaque(false);
+        return panel;
+    }
+
+    private static JPanel titledCard(String title, String description) {
+        JPanel card = new JPanel(new BorderLayout(0, 12));
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(218, 225, 235)),
+                new EmptyBorder(14, 16, 14, 16)));
+        JLabel titleLabel = new JLabel(title);
+        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 16f));
+        JLabel descriptionLabel = new JLabel(description);
+        descriptionLabel.setForeground(new Color(100, 112, 130));
+        JPanel heading = new JPanel(new GridLayout(2, 1, 0, 5));
+        heading.setOpaque(false);
+        heading.add(titleLabel);
+        heading.add(descriptionLabel);
+        card.add(heading, BorderLayout.NORTH);
+        return card;
+    }
+
+    private static JPanel statusCard(String eyebrow, JLabel status) {
+        JPanel card = titledCard(eyebrow, "");
+        status.setBorder(new EmptyBorder(8, 0, 8, 0));
+        status.setFont(status.getFont().deriveFont(14f));
+        card.add(status, BorderLayout.CENTER);
+        return card;
     }
 
     private void appendChat(String message) { SwingUtilities.invokeLater(() -> { chatLog.append(message + "\n"); chatLog.setCaretPosition(chatLog.getDocument().getLength()); }); }

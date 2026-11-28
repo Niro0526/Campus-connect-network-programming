@@ -11,20 +11,22 @@ mvn -B -pl frontend -am install
 mvn -B -f frontend/pom.xml exec:java
 ```
 
-The main window has three tabs:
+The main window has a five-item task sidebar:
 
-- **TCP Chat + TLS** — start a local TCP or TLS chat server, connect a client, identify it, join the lobby or another room, and chat. A second client can connect from another running app.
-- **UDP Presence** — start a presence server on the selected UDP port, then announce a user and query the online peer list. Heartbeats expire after 30 seconds.
-- **NIO File Transfer** — start the receiver and choose/send a file. Files arrive in `received-files/`.
+- **Task 1 · TCP Chat Client** — connect to the chat server, identify the user, join a room, and chat.
+- **Task 2 · Multithreaded Server** — start the TCP server. Its worker pool accepts multiple clients.
+- **Task 3 · UDP Presence** — start a presence server, announce a user, and refresh the peer list. Heartbeats expire after 30 seconds.
+- **Task 4 · NIO File Transfer** — start one receiver per port, send a file, and see received files in the UI. Double-click a received file to open it or use **Open received folder**.
+- **Task 5 · TLS Security** — start a TLS server or securely connect the chat client with certificate verification enabled.
 
 To try a feature with two computers, connect both to the same Wi-Fi/LAN. On the receiving PC, start the relevant server and use that PC's LAN IPv4 address on the other app. Allow the selected TCP or UDP port through that PC's firewall. For TLS, the included development certificate trusts `127.0.0.1`; remote TLS demos need a certificate/truststore issued for the receiver's actual hostname or IP.
 
 ## Quick demonstration order
 
-1. Open the app and start a local TCP chat server on port `5000`. Connect two clients (two app instances or two computers), give each a unique student ID, then send a lobby message.
+1. In **Task 2 · Multithreaded Server**, start the TCP server on port `5000`. Open another app instance, set a different student ID, then connect both clients from **Task 1 · TCP Chat Client** and send a lobby message.
 2. In UDP Presence, start the service on port `5051`; announce from two clients and refresh the list. Presence is best-effort and carries no chat messages or secrets.
-3. In NIO File Transfer, start a receiver on port `5050`, choose a small file on the sender, and send it. Check `received-files/` on the receiver.
-4. For the secure chat demonstration, stop the plain server, select **Connect using TLS**, start the local server with TLS selected, then connect using the trusted development truststore. The status/log indicates whether the verified TLS connection succeeded.
+3. In **Task 4 · NIO File Transfer**, start one receiver on port `5050`, choose a small file on the sender, and send it. The received-files table updates in the UI; double-click a row to open the file.
+4. For secure chat, make sure no plain server is using port `5000`. Start the TLS chat server from **Task 5 · TLS Security**, then securely connect the client using the included truststore. The status indicates whether certificate verification succeeded.
 
 ## Modules and networking ownership
 
