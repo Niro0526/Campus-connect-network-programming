@@ -11,6 +11,9 @@ public interface ChatClientListener {
     default void onError(String code, String message) {
     }
 
+    default void onStatus(String type, String message) {
+    }
+
     default void onDisconnected() {
     }
 }
