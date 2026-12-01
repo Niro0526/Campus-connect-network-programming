@@ -78,17 +78,39 @@ final class Theme {
         UIManager.put("TabbedPane.selectedBackground", background());
         UIManager.put("ToolTip.background", NAVY);
         UIManager.put("ToolTip.foreground", LIGHT_GREY);
-        UIManager.put("TitlePane.foreground", useDark ? LIGHT_GREY : NAVY);
-        UIManager.put("TitlePane.inactiveForeground", TEAL);
-        UIManager.put("MenuBar.foreground", useDark ? LIGHT_GREY : NAVY);
-        UIManager.put("MenuBar.hoverBackground", LIGHT_TEAL);
-        UIManager.put("MenuBar.selectionBackground", LIGHT_TEAL);
-        UIManager.put("MenuBar.selectionForeground", NAVY);
+        UIManager.put("TitlePane.background", NAVY);
+        UIManager.put("TitlePane.inactiveBackground", NAVY);
+        UIManager.put("TitlePane.foreground", LIGHT_GREY);
+        UIManager.put("TitlePane.inactiveForeground", LIGHT_TEAL);
+        UIManager.put("TitlePane.buttonHoverBackground", TEAL);
+        UIManager.put("TitlePane.buttonPressedBackground", TEAL);
+        UIManager.put("TitlePane.embeddedForeground", LIGHT_GREY);
+        UIManager.put("MenuBar.foreground", LIGHT_GREY);
+        UIManager.put("MenuBar.hoverBackground", TEAL);
+        UIManager.put("MenuBar.selectionBackground", TEAL);
+        UIManager.put("MenuBar.selectionForeground", LIGHT_GREY);
+        UIManager.put("MenuBar.borderColor", NAVY);
         UIManager.put("MenuItem.selectionBackground", TEAL);
         UIManager.put("Menu.selectionBackground", TEAL);
         UIManager.put("CheckBox.icon.checkmarkColor", LIGHT_GREY);
         UIManager.put("CheckBox.icon.selectedBackground", TEAL);
         UIManager.put("CheckBox.icon.selectedBorderColor", TEAL);
+    }
+
+    /** Paints a window's title bar navy, matching the sidebar, with light text. */
+    static void navyTitleBar(JRootPane root) {
+        root.putClientProperty("JRootPane.titleBarBackground", NAVY);
+        root.putClientProperty("JRootPane.titleBarForeground", LIGHT_GREY);
+    }
+
+    /** Styles a menu bar that sits on the navy title bar. */
+    static void navyMenuBar(JMenuBar bar) {
+        bar.setOpaque(false);
+        bar.setBorder(BorderFactory.createEmptyBorder());
+        for (int i = 0; i < bar.getMenuCount(); i++) {
+            JMenu menu = bar.getMenu(i);
+            menu.setForeground(LIGHT_GREY);
+        }
     }
 
     /** Re-applies the look to all open windows after switching theme. */

@@ -62,6 +62,7 @@ final class MainWindow implements AppSession.Listener {
         frame.getRootPane().addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override public void componentResized(java.awt.event.ComponentEvent e) { frame.getRootPane().getLayeredPane().repaint(); }
         });
+        Theme.navyTitleBar(frame.getRootPane());
         buildUi();
         frame.setJMenuBar(menuBar());
         KeyStroke toggleFiles = KeyStroke.getKeyStroke(KeyEvent.VK_F, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx());
@@ -340,6 +341,7 @@ final class MainWindow implements AppSession.Listener {
         bar.add(view);
         bar.add(host);
         bar.add(help);
+        Theme.navyMenuBar(bar);
         return bar;
     }
 
@@ -373,6 +375,8 @@ final class MainWindow implements AppSession.Listener {
         buildUi();
         frame.setJMenuBar(bar);
         SwingUtilities.updateComponentTreeUI(frame);
+        Theme.navyMenuBar(bar);
+        Theme.navyTitleBar(frame.getRootPane());
         networkLog.close();
     }
 

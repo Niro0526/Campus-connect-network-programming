@@ -33,6 +33,7 @@ final class JoinDialog extends JDialog {
         this.session = session;
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setResizable(false);
+        Theme.navyTitleBar(getRootPane());
 
         JPanel root = new JPanel(new BorderLayout());
         root.add(brandPanel(), BorderLayout.WEST);
