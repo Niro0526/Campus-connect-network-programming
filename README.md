@@ -22,7 +22,7 @@ To try a feature with two computers, connect both to the same Wi-Fi/LAN. On the 
 ## Quick demonstration order
 
 1. Open the app and start a local TCP chat server on port `5000`. Connect two clients (two app instances or two computers), give each a unique student ID, then send a lobby message.
-2. In UDP Presence, start the service on port `5051`; announce from two clients and refresh the list. Presence is best-effort and carries no chat messages or secrets.
+2. In UDP Presence, start the service on port `5051`; on a second client use **Find server on LAN** to locate the server, tick **Stay online** on both clients to keep heartbeats active past 30 seconds, and untick one to send `LEAVE` and remove it immediately. Presence is best-effort and carries no chat messages or secrets.
 3. In NIO File Transfer, start a receiver on port `5050`, choose a small file on the sender, and send it. Check `received-files/` on the receiver.
 4. For the secure chat demonstration, stop the plain server, select **Connect using TLS**, start the local server with TLS selected, then connect using the trusted development truststore. The status/log indicates whether the verified TLS connection succeeded.
 
