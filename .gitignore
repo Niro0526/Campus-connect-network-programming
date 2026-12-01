@@ -22,3 +22,4 @@ target/
 # OS files
 .DS_Store
 Thumbs.db
+received-files/

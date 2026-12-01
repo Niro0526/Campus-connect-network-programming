@@ -7,12 +7,22 @@ import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 
 /** Sends one bounded file over a blocking NIO SocketChannel. */
 public final class NioFileTransferClient {
     private NioFileTransferClient() { }
 
     public static TransferMetadata send(Path source, String host, int port) throws IOException {
+        return send(source, host, port, sentBytes -> { });
+    }
+
+    /**
+     * Sends {@code source} and reports the running total of content bytes written after each buffer.
+     * The callback runs on the calling thread.
+     */
+    public static TransferMetadata send(Path source, String host, int port, LongConsumer progress) throws IOException {
+        java.util.Objects.requireNonNull(progress, "progress");
         Path file = source.toAbsolutePath().normalize();
         long size = java.nio.file.Files.size(file);
         if (!java.nio.file.Files.isRegularFile(file)) throw new IOException("Source is not a regular file");
@@ -38,6 +48,7 @@ public final class NioFileTransferClient {
                     buffer.flip();
                     NioFileTransferProtocol.writeFully(socket, buffer);
                     sent += count;
+                    progress.accept(sent);
                 }
             }
             socket.shutdownOutput();

@@ -9,7 +9,9 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -105,12 +107,43 @@ public final class TcpChatClient implements Closeable {
         }
     }
 
+    /** Sends a direct message to one online student ID. */
+    public void sendPrivate(String recipientStudentId, String text) throws IOException {
+        String recipient = requireText(recipientStudentId, "Recipient student ID");
+        String validText = requireText(text, "Message text");
+        synchronized (sendLock) {
+            requireConnected();
+            if (username == null) throw new IllegalStateException("Identify before sending messages");
+            sendObject(fields("type", "PRIVATE_MESSAGE", "recipientId", recipient, "message", validText));
+        }
+    }
+
+    /** Moves this identified client to another room, keeping the same identity. */
+    public void switchRoom(String newRoom) throws IOException {
+        String validRoom = requireText(newRoom, "Room");
+        synchronized (sendLock) {
+            requireConnected();
+            if (username == null) throw new IllegalStateException("Identify before joining rooms");
+            sendObject(fields("type", "JOIN_ROOM", "room", validRoom));
+        }
+    }
+
     public void listUsers() throws IOException {
         synchronized (sendLock) {
             requireConnected();
             sendObject(fields("type", "LIST_USERS"));
         }
     }
+
+    public void listRooms() throws IOException {
+        synchronized (sendLock) {
+            requireConnected();
+            sendObject(fields("type", "LIST_ROOMS"));
+        }
+    }
+
+    /** The room this client is currently in, or {@code null} before identification. */
+    public String currentRoom() { return room; }
 
     /** Gracefully leaves the server-managed room by closing this client session. */
     public void leaveRoom() throws IOException {
@@ -167,16 +200,45 @@ public final class TcpChatClient implements Closeable {
             Map<String, String> message = JsonLine.parse(line);
             String type = message.getOrDefault("type", "UNKNOWN");
             String text = message.getOrDefault("message", "");
+            String senderId = message.getOrDefault("studentId", "unknown");
+            String senderName = message.getOrDefault("username", senderId);
             switch (type) {
-                case "CHAT", "PRIVATE_MESSAGE" -> listener.onMessage(new ChatMessage(
-                        message.getOrDefault("room", "private"),
-                        message.getOrDefault("username", message.getOrDefault("studentId", "unknown")), text));
+                case "CHAT" -> listener.onMessage(new ChatMessage(
+                        message.getOrDefault("room", "lobby"), senderName, text));
+                case "PRIVATE_MESSAGE" -> listener.onPrivateMessage(senderId, senderName, text);
+                case "ROOM_JOINED" -> {
+                    String joined = message.getOrDefault("room", "lobby");
+                    synchronized (sendLock) { room = joined; }
+                    listener.onRoomJoined(joined, text);
+                }
+                case "USER_LIST" -> listener.onUserList(parseUsers(text), text);
+                case "ROOM_LIST" -> listener.onRoomList(parseRooms(text), text);
                 case "ERROR" -> listener.onError(message.getOrDefault("code", "SERVER"), text);
                 default -> listener.onStatus(type, text.isBlank() ? line : text);
             }
         } catch (IllegalArgumentException error) {
             listener.onError("PROTOCOL", error.getMessage());
         }
+    }
+
+    /** Parses the server's "id - name" lines; anything else (e.g. "No users…") yields an empty map. */
+    static Map<String, String> parseUsers(String text) {
+        Map<String, String> users = new LinkedHashMap<>();
+        for (String entry : text.split("\\R")) {
+            int dash = entry.indexOf(" - ");
+            if (dash > 0) users.put(entry.substring(0, dash).trim(), entry.substring(dash + 3).trim());
+        }
+        return users;
+    }
+
+    /** Parses the server's "room: count, room: count" list. */
+    static List<String> parseRooms(String text) {
+        List<String> rooms = new ArrayList<>();
+        for (String entry : text.split(",")) {
+            int colon = entry.indexOf(':');
+            if (colon > 0) rooms.add(entry.substring(0, colon).trim());
+        }
+        return rooms;
     }
 
     private void sendObject(Map<String, String> fields) throws IOException {

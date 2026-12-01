@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import java.net.ServerSocket;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,6 +51,72 @@ class TcpChatIntegrationTest {
             bob.disconnect();
             listener.close();
         }
+    }
+
+    @Test
+    void privateMessagesRoomSwitchingAndUserListUseStructuredCallbacks() throws Exception {
+        ServerSocket listener = new ServerSocket(0);
+        Thread server = new Thread(() -> {
+            try { TcpChatServer.serve(listener); }
+            catch (Exception error) { throw new RuntimeException(error); }
+        }, "tcp-chat-structured-test-server");
+        server.setDaemon(true);
+        server.start();
+
+        CountDownLatch privateReceived = new CountDownLatch(1);
+        CountDownLatch roomJoined = new CountDownLatch(1);
+        CountDownLatch usersListed = new CountDownLatch(1);
+        AtomicReference<String> privateFrom = new AtomicReference<>();
+        AtomicReference<String> privateText = new AtomicReference<>();
+        AtomicReference<String> joinedRoom = new AtomicReference<>();
+        AtomicReference<Map<String, String>> users = new AtomicReference<>();
+
+        TcpChatClient carol = new TcpChatClient("127.0.0.1", listener.getLocalPort(), new ChatClientListener() {
+            @Override public void onRoomJoined(String room, String message) {
+                if ("study-group".equals(room)) { joinedRoom.set(room); roomJoined.countDown(); }
+            }
+            @Override public void onUserList(Map<String, String> list, String raw) { users.set(list); usersListed.countDown(); }
+        });
+        TcpChatClient dave = new TcpChatClient("127.0.0.1", listener.getLocalPort(), new ChatClientListener() {
+            @Override public void onPrivateMessage(String fromId, String fromName, String text) {
+                privateFrom.set(fromId);
+                privateText.set(text);
+                privateReceived.countDown();
+            }
+        });
+        try {
+            carol.connect();
+            carol.identify("carol01", "Carol", "lobby");
+            dave.connect();
+            dave.identify("dave001", "Dave", "lobby");
+            Thread.sleep(200);
+
+            carol.sendPrivate("dave001", "See you at the lab");
+            assertTrue(privateReceived.await(5, TimeUnit.SECONDS), "Dave should receive Carol's private message");
+            assertEquals("carol01", privateFrom.get());
+            assertEquals("See you at the lab", privateText.get());
+
+            carol.switchRoom("study-group");
+            assertTrue(roomJoined.await(5, TimeUnit.SECONDS), "Carol should be confirmed in the new room");
+            assertEquals("study-group", carol.currentRoom());
+
+            carol.listUsers();
+            assertTrue(usersListed.await(5, TimeUnit.SECONDS), "Carol should receive the user list");
+            assertEquals("Carol", users.get().get("carol01"));
+            assertEquals("Dave", users.get().get("dave001"));
+        } finally {
+            carol.disconnect();
+            dave.disconnect();
+            listener.close();
+        }
+    }
+
+    @Test
+    void userAndRoomListsAreParsed() {
+        assertEquals(Map.of("a01", "Ann Lee", "b02", "Ben"), TcpChatClient.parseUsers("a01 - Ann Lee\nb02 - Ben"));
+        assertTrue(TcpChatClient.parseUsers("No users are currently online.").isEmpty());
+        assertEquals(List.of("lobby", "lab"), TcpChatClient.parseRooms("lobby: 2, lab: 1"));
+        assertTrue(TcpChatClient.parseRooms("No active rooms.").isEmpty());
     }
 
     @Test
