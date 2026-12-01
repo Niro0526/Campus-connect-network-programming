@@ -28,6 +28,7 @@ class TcpChatIntegrationTest {
         server.start();
 
         CountDownLatch received = new CountDownLatch(1);
+        CountDownLatch bobInLobby = new CountDownLatch(1);
         AtomicReference<ChatMessage> message = new AtomicReference<>();
         TcpChatClient alice = new TcpChatClient("127.0.0.1", listener.getLocalPort());
         TcpChatClient bob = new TcpChatClient("127.0.0.1", listener.getLocalPort(), new ChatClientListener() {
@@ -35,12 +36,17 @@ class TcpChatIntegrationTest {
                 message.set(chatMessage);
                 received.countDown();
             }
+            @Override public void onRoomJoined(String room, String text) {
+                if ("lobby".equals(room)) bobInLobby.countDown();
+            }
         });
         try {
             alice.connect();
             alice.identify("alice01", "Alice", "lobby");
             bob.connect();
             bob.identify("bob0001", "Bob", "lobby");
+            // Identification is asynchronous: only broadcast once the server has put Bob in the lobby.
+            assertTrue(bobInLobby.await(5, TimeUnit.SECONDS), "Bob should be confirmed in the lobby");
             alice.sendMessage("Networking works");
             assertTrue(received.await(5, TimeUnit.SECONDS), "Bob should receive Alice's TCP broadcast");
             assertEquals("Networking works", message.get().text());
@@ -77,11 +83,15 @@ class TcpChatIntegrationTest {
             }
             @Override public void onUserList(Map<String, String> list, String raw) { users.set(list); usersListed.countDown(); }
         });
+        CountDownLatch daveInLobby = new CountDownLatch(1);
         TcpChatClient dave = new TcpChatClient("127.0.0.1", listener.getLocalPort(), new ChatClientListener() {
             @Override public void onPrivateMessage(String fromId, String fromName, String text) {
                 privateFrom.set(fromId);
                 privateText.set(text);
                 privateReceived.countDown();
+            }
+            @Override public void onRoomJoined(String room, String text) {
+                if ("lobby".equals(room)) daveInLobby.countDown();
             }
         });
         try {
@@ -89,7 +99,7 @@ class TcpChatIntegrationTest {
             carol.identify("carol01", "Carol", "lobby");
             dave.connect();
             dave.identify("dave001", "Dave", "lobby");
-            Thread.sleep(200);
+            assertTrue(daveInLobby.await(5, TimeUnit.SECONDS), "Dave should be identified before receiving messages");
 
             carol.sendPrivate("dave001", "See you at the lab");
             assertTrue(privateReceived.await(5, TimeUnit.SECONDS), "Dave should receive Carol's private message");
