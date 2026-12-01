@@ -12,13 +12,29 @@ import java.util.List;
 /** Sends small heartbeat/query datagrams to a presence server. */
 public final class UdpPresenceClient {
     private static final int MAX_DATAGRAM_BYTES = 512;
+    private static final String USERNAME_REGEX = "[a-zA-Z0-9_-]{2,30}";
     private UdpPresenceClient() { }
 
+    /** Validates and announces a single public online heartbeat for {@code username}. */
     public static void announce(String host, int port, String username) throws IOException {
-        if (username == null || !username.matches("[a-zA-Z0-9_-]{2,30}")) {
+        validateUsername(username);
+        send(host, port, "PRESENCE|" + username + "|" + Instant.now().toEpochMilli());
+    }
+
+    /** Sends an immediate leave notification so the server can remove {@code username}. */
+    public static void leave(String host, int port, String username) throws IOException {
+        validateUsername(username);
+        send(host, port, "LEAVE|" + username);
+    }
+
+    static boolean isValidUsername(String username) {
+        return username != null && username.matches(USERNAME_REGEX);
+    }
+
+    static void validateUsername(String username) {
+        if (!isValidUsername(username)) {
             throw new IllegalArgumentException("Username must contain 2-30 letters, digits, _ or -");
         }
-        send(host, port, "PRESENCE|" + username + "|" + Instant.now().toEpochMilli());
     }
 
     public static List<String> query(String host, int port) throws IOException {

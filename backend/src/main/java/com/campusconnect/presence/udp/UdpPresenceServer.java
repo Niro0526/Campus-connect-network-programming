@@ -63,12 +63,24 @@ public final class UdpPresenceServer implements Closeable {
         }
     }
 
-    private void handle(String content, InetAddress source, int sourcePort) throws IOException {
+    void handle(String content, InetAddress source, int sourcePort) throws IOException {
         String[] fields = content.split("\\|", 3);
         if (fields.length < 2) return;
-        if ("PRESENCE".equals(fields[0]) && validUsername(fields[1])) {
+        if ("PRESENCE".equals(fields[0]) && UdpPresenceClient.isValidUsername(fields[1])) {
             long now = Instant.now().toEpochMilli();
             peers.put(fields[1], new PresencePeer(fields[1], source.getHostAddress(), now));
+            return;
+        }
+        if ("LEAVE".equals(fields[0]) && fields.length == 2 && UdpPresenceClient.isValidUsername(fields[1])) {
+            String senderIp = source.getHostAddress();
+            peers.computeIfPresent(fields[1], (username, existing) -> {
+                if (existing.address().equals(senderIp)) {
+                    return null;
+                }
+                System.err.println("Rejected LEAVE for " + username + " from " + senderIp
+                        + " (registered to " + existing.address() + ")");
+                return existing;
+            });
             return;
         }
         if ("QUERY".equals(fields[0])) {
@@ -91,10 +103,6 @@ public final class UdpPresenceServer implements Closeable {
     private void expireStalePeers() {
         long expiry = Instant.now().toEpochMilli() - EXPIRY_MILLIS;
         peers.entrySet().removeIf(entry -> entry.getValue().lastSeenEpochMillis() < expiry);
-    }
-
-    private static boolean validUsername(String value) {
-        return value != null && value.matches("[a-zA-Z0-9_-]{2,30}");
     }
 
     @Override public synchronized void close() {
