@@ -23,13 +23,16 @@ The server owns room membership, validation, and broadcast. A disconnect removes
 
 ## UDP presence
 
-Presence uses small UTF-8 datagrams on the configured UDP port:
+Presence uses small UTF-8 datagrams (max 512 bytes) on the configured UDP port; see [`udp-presence.md`](udp-presence.md) for the full specification and LAN demo steps:
 
-- `PRESENCE|<username>|<epoch-milliseconds>` refreshes a public online heartbeat.
-- `QUERY|online` requests the current list.
+- `PRESENCE|<username>|<epoch-milliseconds>` registers or refreshes a public online heartbeat.
+- `LEAVE|<username>` removes the peer immediately (accepted only from the IP that registered it).
+- `QUERY|online` requests the current online list.
 - `PEERS|<username>@<ip>|...` is the best-effort response.
+- `DISCOVER|campusconnect` broadcasts a LAN server lookup.
+- `SERVER|campusconnect|<udpPort>` replies directly with the server's UDP port.
 
-Usernames are limited to letters, numbers, `_`, and `-`. Entries expire after 30 seconds without a heartbeat. UDP must not carry chat text, credentials, or files.
+Usernames must match `[a-zA-Z0-9_-]{2,30}`. Entries expire after 30 seconds without a heartbeat, and updates or `LEAVE` packets for an active username from a different IP are rejected. UDP must not carry chat text, credentials, or files.
 
 ## NIO file transfer
 
