@@ -18,16 +18,23 @@ public final class UdpPresenceServer implements Closeable {
     public static final long EXPIRY_MILLIS = 30_000;
     private static final int MAX_DATAGRAM_BYTES = 512;
     private final DatagramSocket socket;
+    private final long expiryMillis;
     private final Map<String, PresencePeer> peers = new ConcurrentHashMap<>();
     private volatile boolean running;
     private Thread receiver;
 
     public UdpPresenceServer(String bindHost, int port) throws IOException {
+        this(bindHost, port, EXPIRY_MILLIS);
+    }
+
+    public UdpPresenceServer(String bindHost, int port, long expiryMillis) throws IOException {
         if (port < 0 || port > 65_535) throw new IllegalArgumentException("Invalid UDP port");
+        if (expiryMillis <= 0) throw new IllegalArgumentException("Expiry must be positive");
+        this.expiryMillis = expiryMillis;
         InetAddress address = InetAddress.getByName(bindHost);
         socket = new DatagramSocket(new InetSocketAddress(address, port));
         socket.setBroadcast(true);
-        socket.setSoTimeout(2_000);
+        socket.setSoTimeout((int) Math.max(1L, Math.min(2_000L, expiryMillis / 2)));
     }
 
     public synchronized void start() {
@@ -46,11 +53,15 @@ public final class UdpPresenceServer implements Closeable {
     }
 
     private void receiveLoop() {
-        byte[] buffer = new byte[MAX_DATAGRAM_BYTES];
+        byte[] buffer = new byte[MAX_DATAGRAM_BYTES + 1];
         while (running) {
             try {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 socket.receive(packet);
+                if (packet.getLength() > MAX_DATAGRAM_BYTES) {
+                    System.err.println("Ignored oversized UDP presence packet (" + packet.getLength() + " bytes)");
+                    continue;
+                }
                 String content = new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8);
                 handle(content, packet.getAddress(), packet.getPort());
             } catch (java.net.SocketTimeoutException ignored) {
@@ -69,7 +80,16 @@ public final class UdpPresenceServer implements Closeable {
         if (fields.length < 2) return;
         if ("PRESENCE".equals(fields[0]) && UdpPresenceClient.isValidUsername(fields[1])) {
             long now = Instant.now().toEpochMilli();
-            peers.put(fields[1], new PresencePeer(fields[1], source.getHostAddress(), now));
+            String senderIp = source.getHostAddress();
+            peers.compute(fields[1], (username, existing) -> {
+                if (existing != null && existing.lastSeenEpochMillis() >= now - expiryMillis
+                        && !existing.address().equals(senderIp)) {
+                    System.err.println("Rejected presence update for " + username + " from " + senderIp
+                            + " (already registered to " + existing.address() + ")");
+                    return existing;
+                }
+                return new PresencePeer(username, senderIp, now);
+            });
             return;
         }
         if ("LEAVE".equals(fields[0]) && fields.length == 2 && UdpPresenceClient.isValidUsername(fields[1])) {
@@ -108,7 +128,7 @@ public final class UdpPresenceServer implements Closeable {
     }
 
     private void expireStalePeers() {
-        long expiry = Instant.now().toEpochMilli() - EXPIRY_MILLIS;
+        long expiry = Instant.now().toEpochMilli() - expiryMillis;
         peers.entrySet().removeIf(entry -> entry.getValue().lastSeenEpochMillis() < expiry);
     }
 
