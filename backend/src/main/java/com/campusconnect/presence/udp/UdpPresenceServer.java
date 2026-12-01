@@ -26,6 +26,7 @@ public final class UdpPresenceServer implements Closeable {
         if (port < 0 || port > 65_535) throw new IllegalArgumentException("Invalid UDP port");
         InetAddress address = InetAddress.getByName(bindHost);
         socket = new DatagramSocket(new InetSocketAddress(address, port));
+        socket.setBroadcast(true);
         socket.setSoTimeout(2_000);
     }
 
@@ -81,6 +82,12 @@ public final class UdpPresenceServer implements Closeable {
                         + " (registered to " + existing.address() + ")");
                 return existing;
             });
+            return;
+        }
+        if ("DISCOVER".equals(fields[0]) && fields.length == 2 && "campusconnect".equals(fields[1])) {
+            byte[] response = ("SERVER|campusconnect|" + getPort()).getBytes(StandardCharsets.UTF_8);
+            if (response.length > MAX_DATAGRAM_BYTES) return;
+            socket.send(new DatagramPacket(response, response.length, source, sourcePort));
             return;
         }
         if ("QUERY".equals(fields[0])) {
